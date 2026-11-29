@@ -292,7 +292,7 @@ static VOID _app_init_browser_info (
 	};
 
 	R_STRINGREF separator_sr = PR_STRINGREF_INIT (L"\\");
-	PR_STRING browser_arguments, binary_dir, binary_name, browser_type, string;
+	PR_STRING browser_arguments, binary_dir, binary_name, browser_type, last_type, string;
 	ULONG binary_type;
 	USHORT architecture;
 	NTSTATUS status;
@@ -300,6 +300,7 @@ static VOID _app_init_browser_info (
 	// reset
 	pbi->is_checked = FALSE;
 	pbi->is_hasurls = FALSE;
+	pbi->is_typechanged = FALSE;
 
 	_r_obj_clearreference ((PVOID_PTR)&pbi->args_str);
 	_r_obj_clearreference ((PVOID_PTR)&pbi->urls_str);
@@ -387,13 +388,6 @@ static VOID _app_init_browser_info (
 		_r_obj_movereference ((PVOID_PTR)&pbi->chrome_plus_dir, binary_dir);
 	}
 
-	string = _r_sys_gettempdirectory ();
-
-	_r_obj_movereference ((PVOID_PTR)&pbi->cache_path, _r_format_string (L"%s\\%s_%" TEXT (PR_ULONG) L".tmp", _r_obj_getstring (string), _r_app_getnameshort (), _r_str_gethash (&pbi->binary_path->sr, TRUE)));
-
-	if (string)
-		_r_obj_dereference (string);
-
 	// Get browser architecture
 	pbi->architecture = _r_config_getlong (L"ChromiumArchitecture", 0, NULL);
 
@@ -437,6 +431,28 @@ static VOID _app_init_browser_info (
 
 	_r_obj_movereference ((PVOID_PTR)&pbi->browser_name, string);
 	_r_obj_movereference ((PVOID_PTR)&pbi->current_version, _r_res_queryversionstring (pbi->binary_path->buffer));
+
+	last_type = _r_config_getstring (L"ChromiumLastType", NULL, NULL);
+
+	if (!_r_obj_isstringempty (last_type))
+	{
+		if (!_r_str_isequal (&pbi->browser_type->sr, &last_type->sr, TRUE))
+			pbi->is_typechanged = TRUE;
+	}
+	else if (_r_fs_isexists (&pbi->binary_path->sr))
+	{
+		_r_config_setstring (L"ChromiumLastType", pbi->browser_type->buffer);
+	}
+
+	if (last_type)
+		_r_obj_dereference (last_type);
+
+	string = _r_sys_gettempdirectory ();
+
+	_r_obj_movereference ((PVOID_PTR)&pbi->cache_path, _r_format_string (L"%s\\%s_%" TEXT (PR_ULONG) L"_%" TEXT (PR_ULONG) L".tmp", _r_obj_getstring (string), _r_app_getnameshort (), _r_str_gethash (&pbi->binary_path->sr, TRUE), _r_str_gethash (&pbi->browser_name->sr, TRUE)));
+
+	if (string)
+		_r_obj_dereference (string);
 
 	// parse arguments
 	_app_parse_args (pbi);
@@ -630,7 +646,7 @@ static BOOLEAN _app_isupdaterequired (
 	if (!_r_fs_isexists (&pbi->binary_path->sr))
 		return TRUE;
 
-	if (pbi->is_forcecheck)
+	if (pbi->is_forcecheck || pbi->is_typechanged)
 		return TRUE;
 
 	if (pbi->check_period)
@@ -775,7 +791,7 @@ static BOOLEAN _app_checkupdate (
 		if (pbi->new_version && pbi->current_version)
 			is_newversion = (_r_str_versioncompare (&pbi->current_version->sr, &pbi->new_version->sr) < 0);
 
-		if (!is_exists || is_newversion)
+		if (!is_exists || is_newversion || pbi->is_typechanged)
 		{
 			is_success = TRUE;
 		}
@@ -1290,7 +1306,13 @@ static BOOLEAN _app_installupdate (
 
 	// get new version
 	if (status == SZ_OK)
+	{
 		_r_obj_movereference ((PVOID_PTR)&pbi->current_version, _r_res_queryversionstring (pbi->binary_path->buffer));
+
+		_r_config_setstring (L"ChromiumLastType", pbi->browser_type->buffer);
+
+		pbi->is_typechanged = FALSE;
+	}
 
 	// remove cache file when zip cannot be opened
 	_app_delete (&pbi->cache_path->sr, FALSE);
@@ -1390,7 +1412,7 @@ static VOID _app_thread_check (
 			_r_wnd_toggle (hwnd, TRUE);
 		}
 
-		if (is_exists)
+		if (is_exists && !pbi->is_typechanged)
 		{
 			if (_r_config_getboolean (L"ChromiumRunAtEnd", TRUE, NULL))
 			{
@@ -1410,7 +1432,7 @@ static VOID _app_thread_check (
 
 				if (_r_config_getboolean (L"ChromiumRunAtEnd", TRUE, NULL))
 				{
-					if (is_exists && !pbi->is_onlyupdate && !pbi->is_waitdownloadend && !_app_isupdatedownloaded (pbi))
+					if (is_exists && !pbi->is_typechanged && !pbi->is_onlyupdate && !pbi->is_waitdownloadend && !_app_isupdatedownloaded (pbi))
 						_app_openbrowser (hwnd, pbi);
 				}
 
@@ -1664,7 +1686,7 @@ INT_PTR CALLBACK DlgProc (
 
 			if (_r_config_getboolean (L"ChromiumRunAtEnd", TRUE, NULL))
 			{
-				if (browser_info.is_waitdownloadend && !browser_info.is_onlyupdate)
+				if (browser_info.is_waitdownloadend && !browser_info.is_onlyupdate && !browser_info.is_typechanged)
 					_app_openbrowser (NULL, &browser_info);
 			}
 
@@ -1948,7 +1970,7 @@ INT APIENTRY wWinMain (
 	{
 		_app_init_browser_info (&browser_info);
 
-		if (browser_info.is_hasurls && _r_fs_isexists (&browser_info.binary_path->sr))
+		if (browser_info.is_hasurls && !browser_info.is_typechanged && _r_fs_isexists (&browser_info.binary_path->sr))
 		{
 			_app_openbrowser (NULL, &browser_info);
 
